@@ -1,4 +1,130 @@
-with gr.Blocks(title="GitHub Projector") as demo:
+import os
+import gradio as gr
+from pathlib import Path
+from file_processor import LargeFileProcessor
+from code_generator import UnlimitedCodeGenerator
+from github_builder import GitHubAPKBuilder
+
+processor = LargeFileProcessor()
+generator = UnlimitedCodeGenerator()
+builder = GitHubAPKBuilder()
+
+THEMES = {
+    "Чёрный (По умолчанию)": {"bg": "#000000", "panel": "#111111", "border": "#333333"},
+    "Глубокий синий": {"bg": "#060b19", "panel": "#0f172a", "border": "#1e293b"},
+    "Тёмный графит": {"bg": "#18181b", "panel": "#27272a", "border": "#3f3f46"},
+    "Светлый (Белый)": {"bg": "#ffffff", "panel": "#f4f4f5", "border": "#d4d4d8"}
+}
+
+def build_dynamic_css(theme_name: str, text_color: str, font_size: int) -> str:
+    t = THEMES.get(theme_name, THEMES["Чёрный (По умолчанию)"])
+    return f"""
+    <style>
+        body, .gradio-container {{
+            background-color: {t['bg']} !important;
+            color: {text_color} !important;
+            font-size: {font_size}px !important;
+        }}
+        .gr-box, .gr-panel, .gr-form, .gr-block {{
+            background-color: {t['panel']} !important;
+            border-color: {t['border']} !important;
+            color: {text_color} !important;
+        }}
+        textarea, input, select, .gr-input {{
+            background-color: {t['bg']} !important;
+            color: {text_color} !important;
+            border: 1px solid {t['border']} !important;
+            font-size: {font_size}px !important;
+        }}
+        label, span, p, h1, h2, h3, .markdown-text {{
+            color: {text_color} !important;
+            font-size: {font_size}px !important;
+        }}
+        h1 {{
+            font-size: {font_size + 10}px !important;
+            font-weight: bold !important;
+        }}
+        button.primary {{
+            background: #2563eb !important;
+            color: #ffffff !important;
+            border: none !important;
+        }}
+    </style>
+    """
+
+def update_settings(api_key, model_name, gh_token, gh_owner, gh_repo):
+    if api_key:
+        generator.api_key = api_key.strip()
+    if model_name:
+        generator.model = model_name.strip()
+    if gh_token:
+        builder.token = gh_token.strip()
+    if gh_owner:
+        builder.owner = gh_owner.strip()
+    if gh_repo:
+        builder.repo = gh_repo.strip()
+    builder.api_base = "https://github.com" + builder.owner + "/" + builder.repo
+    return "Настройки API и GitHub успешно применены."
+
+def chat_direct(message, history):
+    if not message.strip():
+        return history, ""
+    messages = [{"role": "system", "content": generator.system_prompt}]
+    for user_msg, bot_msg in history:
+        messages.append({"role": "user", "content": user_msg})
+        if bot_msg:
+            messages.append({"role": "assistant", "content": bot_msg})
+    messages.append({"role": "user", "content": message})
+    reply = generator._call_llm(messages, max_tokens=4096)
+    history.append((message, reply))
+    return history, ""
+
+def ask_code_estimate(task_desc):
+    if not task_desc.strip():
+        return "Опишите задачу, чтобы рассчитать объем кода."
+    return generator.estimate_lines(task_desc)
+
+def run_unlimited_code(task_desc, lines_count, save_name):
+    if not task_desc.strip():
+        return "Введите описание кода.", ""
+    code = generator.generate_long_code(task_desc, target_lines=int(lines_count))
+    status = ""
+    if save_name.strip():
+        status = generator.save_generated_code(code, save_name.strip())
+    return code, status
+
+def inspect_uploaded_file(file_obj):
+    if file_obj is None:
+        return "Файл не загружен.", ""
+    info = processor.get_file_info(file_obj.name)
+    if "error" in info:
+        return info["error"], ""
+    summary = (
+        f"Имя: {info['name']} | Формат: {info['extension']} | "
+        f"Размер: {info['size_mb']} МБ ({info['size_gb']} ГБ) | "
+        f"Поддержка: {'Да' if info['supported'] else 'Нет'} | "
+        f"Лимит 5 ГБ: {'ОК' if info['within_limit'] else 'Превышен'}"
+    )
+    preview = processor.read_preview(file_obj.name)
+    return summary, preview
+
+def process_file_edit(file_obj, mode, target_text, replacement_text):
+    if file_obj is None:
+        return "Сначала загрузите файл.", None
+    if not target_text:
+        return "Укажите текст или шаблон для поиска/удаления.", file_obj.name
+    if mode == "Заменить / Удалить фрагмент":
+        res = processor.replace_in_large_text_file(file_obj.name, target_text, replacement_text or "")
+    else:
+        res = processor.delete_lines_matching(file_obj.name, target_text)
+    return res, file_obj.name
+
+def push_file_to_github(file_obj, target_repo_path, commit_msg):
+    if file_obj is None:
+        return "Выберите файл для отправки."
+    target = target_repo_path.strip() or Path(file_obj.name).name
+    return builder.upload_or_update_file(file_obj.name, target, commit_msg or "Update via GitHub Projector")
+    with gr.Blocks(title="GitHub Projector") as demo:
     style_injector = gr.HTML(build_dynamic_css("Чёрный (По умолчанию)", "#ffffff", 15))
     
     gr.Markdown("# GitHub Projector")
